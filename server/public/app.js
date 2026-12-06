@@ -148,10 +148,35 @@ function showOnly(id) {
   if (id === 'loginView') buildTrolley();
 }
 
+// The school code is only asked for when the hub has more than one school.
+// It's remembered on this computer, and a school link (/s/CODE) fills it in.
+async function prepareSchoolField() {
+  const fromLink = new URLSearchParams(location.search).get('school');
+  if (fromLink) {
+    store('school', fromLink.toUpperCase());
+    history.replaceState(null, '', '/');
+  }
+  $('schoolCode').value = recall('school') || '';
+  let needed = !!fromLink;
+  try {
+    needed = (await (await fetch('/api/login-info')).json()).needsSchoolCode || needed;
+  } catch { /* keep the field as it is */ }
+  showSchoolField(needed);
+}
+
+function showSchoolField(show) {
+  $('schoolField').hidden = !show;
+  $('schoolCode').required = show;
+  if (show && !$('schoolCode').value) $('schoolCode').focus();
+  else $('password').focus();
+}
+
 function showLogin() {
   $('topbarControls').hidden = true;
+  $('schoolName').textContent = '';
   showOnly('loginView');
   $('password').focus();
+  prepareSchoolField();
   if (state.ws) {
     state.ws.onclose = null;
     state.ws.close();
@@ -745,11 +770,24 @@ function wire() {
     e.preventDefault();
     $('loginError').textContent = '';
     try {
-      await api('POST', '/api/login', { password: $('password').value });
+      const school = $('schoolField').hidden ? '' : $('schoolCode').value.trim();
+      const res = await fetch('/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: $('password').value, school }),
+        credentials: 'same-origin',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data.needsSchoolCode) {
+        showSchoolField(true);
+        throw new Error('Enter your school code too. Ask your hub administrator if you don\'t know it.');
+      }
+      if (!res.ok) throw new Error(data.error || 'Sign-in failed');
+      if (school) store('school', school.toUpperCase());
       $('password').value = '';
       $('password').type = 'password';
       $('showPassword').textContent = 'Show';
-      start();
+      start(data.school);
     } catch (err) {
       $('loginError').textContent = err.message;
     }
@@ -853,8 +891,12 @@ function wire() {
   }, 15_000);
 }
 
-function start() {
+function start(school) {
   $('topbarControls').hidden = false;
+  if (school) {
+    $('schoolName').textContent = school.name;
+    $('codeSchool').textContent = school.name;
+  }
   state.lessonId = recall('lessonId');
   setView('lesson');
   if (!state.ws) connect();
@@ -864,5 +906,5 @@ function start() {
 wire();
 fetch('/api/me')
   .then((r) => r.json())
-  .then(({ teacher }) => (teacher ? start() : showLogin()))
+  .then(({ teacher, school }) => (teacher ? start(school) : showLogin()))
   .catch(showLogin);

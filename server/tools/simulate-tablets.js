@@ -127,8 +127,12 @@ function simulateTablet(token, number, name, getJoinCode) {
   }, 3000 + Math.random() * 4000);
 }
 
-const { res } = await api('POST', '/api/login', { password });
-const cookie = res.headers.get('set-cookie').split(';')[0];
+// With several schools on the hub, set SCHOOL_CODE too.
+async function login() {
+  const { res } = await api('POST', '/api/login', { password, school: process.env.SCHOOL_CODE || '' });
+  return res.headers.get('set-cookie').split(';')[0];
+}
+let cookie = await login();
 const { data: { code: setupCode } } = await api('POST', '/api/tablets/setup-code', null, cookie);
 
 // Watch for a running lesson so the pretend pupils know the join code.
@@ -137,7 +141,10 @@ setInterval(async () => {
   try {
     const { data: { lessons } } = await api('GET', '/api/lessons', null, cookie);
     joinCode = lessons.length ? lessons[lessons.length - 1].joinCode : null;
-  } catch { /* hub restarting */ }
+  } catch (err) {
+    // Signed out by a hub restart: sign in again. Tablets keep their keys.
+    if (/Please log in/.test(err.message)) cookie = await login().catch(() => cookie);
+  }
 }, 2000);
 
 console.log(`Setting up ${count} tablets. Start a lesson on the dashboard and they will join (${NEVER_JOIN} never will).`);

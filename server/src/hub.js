@@ -2,6 +2,9 @@
 // connected, who has joined which lesson, links sent, and pushing updates to
 // teacher dashboards.
 //
+// Every lesson belongs to one school. Teachers only see their own school's
+// lessons and tablets, and a tablet can only join its own school's lessons.
+//
 // Everything in this file lives in memory only. When a lesson ends, its
 // pupil names, links and activity are forgotten. Nothing about pupils is
 // written to disk.
@@ -56,13 +59,14 @@ export class Hub {
 
   // ---- Lessons ---------------------------------------------------------------
 
-  startLesson({ title = '', allowedDomains = [], allowedApps = [] } = {}) {
+  startLesson(schoolId, { title = '', allowedDomains = [], allowedApps = [] } = {}) {
     let joinCode;
     do joinCode = randomCode(JOIN_CODE_LENGTH);
     while ([...this.lessons.values()].some((l) => l.joinCode === joinCode));
     const now = Date.now();
     const lesson = {
       id: crypto.randomBytes(8).toString('hex'),
+      schoolId,
       joinCode,
       title: String(title).trim().slice(0, 60) || 'Lesson',
       startedAt: now,
@@ -75,19 +79,20 @@ export class Hub {
       participants: new Map(), // tabletId -> { name, joinedAt, nameRequested }
     };
     this.lessons.set(lesson.id, lesson);
-    this.audit('lesson.start', { lessonId: lesson.id, title: lesson.title, allowedDomains: lesson.allowedDomains });
+    this.audit('lesson.start', { schoolId: lesson.schoolId, lessonId: lesson.id, title: lesson.title, allowedDomains: lesson.allowedDomains });
     this.broadcastAll(); // other dashboards' "running lessons" lists
     return lesson;
   }
 
-  getLesson(lessonId) {
+  // With a school given, another school's lesson counts as not found.
+  getLesson(lessonId, schoolId) {
     const lesson = this.lessons.get(lessonId);
-    if (!lesson) throw Object.assign(new Error('That lesson has ended'), { status: 404 });
+    if (!lesson || (schoolId && lesson.schoolId !== schoolId)) throw Object.assign(new Error('That lesson has ended'), { status: 404 });
     return lesson;
   }
 
-  listLessons() {
-    return [...this.lessons.values()].map((l) => ({
+  listLessons(schoolId) {
+    return [...this.lessons.values()].filter((l) => l.schoolId === schoolId).map((l) => ({
       id: l.id,
       title: l.title,
       joinCode: l.joinCode,
@@ -101,7 +106,7 @@ export class Hub {
     const lesson = this.lessons.get(lessonId);
     if (!lesson) return;
     this.lessons.delete(lessonId);
-    this.audit('lesson.end', { lessonId, reason });
+    this.audit('lesson.end', { schoolId: lesson.schoolId, lessonId, reason });
     for (const tabletId of lesson.participants.keys()) {
       this.tabletLesson.delete(tabletId);
       this.live.delete(tabletId); // forget what they were doing
@@ -112,6 +117,13 @@ export class Hub {
 
   // Runs on a timer: ends lessons past their time limit and thaws frozen
   // screens whose time is up.
+  // Ends every lesson at a school (when it's suspended or deleted).
+  endSchoolLessons(schoolId, reason) {
+    for (const lesson of [...this.lessons.values()]) {
+      if (lesson.schoolId === schoolId) this.endLesson(lesson.id, reason);
+    }
+  }
+
   endExpiredLessons(now = Date.now()) {
     for (const lesson of [...this.lessons.values()]) {
       if (now > lesson.endsAt) {
@@ -132,7 +144,7 @@ export class Hub {
     const lesson = this.getLesson(lessonId);
     if (allowedDomains) lesson.allowedDomains = normaliseDomainList(allowedDomains);
     if (allowedApps) lesson.allowedApps = normalisePackageList(allowedApps);
-    this.audit('lesson.allowed', { lessonId, allowedDomains: lesson.allowedDomains, allowedApps: lesson.allowedApps });
+    this.audit('lesson.allowed', { schoolId: lesson.schoolId, lessonId, allowedDomains: lesson.allowedDomains, allowedApps: lesson.allowedApps });
     this.pushLessonToParticipants(lesson);
     return lesson;
   }
@@ -161,8 +173,10 @@ export class Hub {
   join(tabletId, codeInput, nameInput) {
     if (this.joinBlocked(tabletId)) return { error: 'Too many wrong codes. Wait a few minutes.' };
     const code = normaliseCode(codeInput);
+    const tablet = this.store.getTablet(tabletId);
     const lesson = [...this.lessons.values()].find((l) => l.joinCode === code);
-    if (!lesson) {
+    // Another school's code is treated exactly like a wrong code.
+    if (!lesson || !tablet || lesson.schoolId !== tablet.schoolId) {
       this.joinFailed(tabletId);
       return { error: 'Join code not recognised. Check the code on the board.' };
     }
@@ -219,9 +233,9 @@ export class Hub {
   }
 
   removeMany(lessonId, tabletIds) {
-    this.getLesson(lessonId);
+    const lesson = this.getLesson(lessonId);
     for (const id of tabletIds || []) this.removeFromLesson(lessonId, id);
-    this.audit('lesson.remove', { lessonId, count: (tabletIds || []).length });
+    this.audit('lesson.remove', { schoolId: lesson.schoolId, lessonId, count: (tabletIds || []).length });
   }
 
   lessonForTablet(tabletId) {
@@ -299,7 +313,7 @@ export class Hub {
     };
     lesson.messages.push(message);
     // Staff-to-pupil messages are kept in the audit log for accountability.
-    this.audit('message.send', { lessonId, text: clean, pupilCount: targets.length });
+    this.audit('message.send', { schoolId: lesson.schoolId, lessonId, text: clean, pupilCount: targets.length });
     for (const id of targets) this.deliverPendingMessages(id);
     this.scheduleBroadcast(lessonId);
     return message;
@@ -337,7 +351,7 @@ export class Hub {
       lesson.frozen.set(id, { until, text: clean });
       this.sendLessonState(id);
     }
-    this.audit('screens.freeze', { lessonId, minutes: mins, pupilCount: targets.length });
+    this.audit('screens.freeze', { schoolId: lesson.schoolId, lessonId, minutes: mins, pupilCount: targets.length });
     this.scheduleBroadcast(lessonId);
     return { until, count: targets.length };
   }
@@ -348,7 +362,7 @@ export class Hub {
     for (const id of targets) {
       if (lesson.frozen.delete(id)) this.sendLessonState(id);
     }
-    this.audit('screens.unfreeze', { lessonId, pupilCount: targets.length });
+    this.audit('screens.unfreeze', { schoolId: lesson.schoolId, lessonId, pupilCount: targets.length });
     this.scheduleBroadcast(lessonId);
   }
 
@@ -373,7 +387,7 @@ export class Hub {
       targets: Object.fromEntries(targets.map((id) => [id, 'sent'])),
     };
     lesson.links.push(link);
-    this.audit('link.send', { lessonId, url: clean, pupilCount: targets.length });
+    this.audit('link.send', { schoolId: lesson.schoolId, lessonId, url: clean, pupilCount: targets.length });
     this.pushLessonToParticipants(lesson); // new allowed list
     for (const id of targets) this.deliverPendingLinks(id);
     return link;
@@ -548,19 +562,19 @@ export class Hub {
 
   // Tablets that are switched on and connected but not in any lesson.
   // Shown on every dashboard, so a pupil who never joined can be spotted.
-  unjoinedTablets() {
+  unjoinedTablets(schoolId) {
     const out = [];
     for (const tabletId of this.devices.keys()) {
       if (this.tabletLesson.has(tabletId)) continue;
       const tablet = this.store.getTablet(tabletId);
-      if (tablet) out.push(tablet.number);
+      if (tablet && tablet.schoolId === schoolId) out.push(tablet.number);
     }
     return out.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   }
 
   // The Tablets page: each tablet's state, with anything that needs fixing.
-  tabletsOverview(latestVersionCode = 0, now = Date.now()) {
-    return this.store.listTablets().map((t) => {
+  tabletsOverview(schoolId, latestVersionCode = 0, now = Date.now()) {
+    return this.store.listTablets(schoolId).map((t) => {
       const lesson = this.lessonForTablet(t.id);
       const h = this.health.get(t.id) || null;
       const lastSeen = this.lastSeen.get(t.id) || null;
@@ -593,8 +607,8 @@ export class Hub {
 
   // ---- Teacher dashboards ----------------------------------------------------
 
-  attachTeacher(ws) {
-    const entry = { ws, lessonId: null };
+  attachTeacher(ws, schoolId) {
+    const entry = { ws, schoolId, lessonId: null };
     this.teachers.add(entry);
     ws.on('message', (raw) => {
       let msg;
@@ -665,9 +679,11 @@ export class Hub {
     return view;
   }
 
-  lessonState(lessonId) {
-    const base = { type: 'lessonState', lessons: this.listLessons(), unjoinedTablets: this.unjoinedTablets() };
-    const lesson = lessonId && this.lessons.get(lessonId);
+  // What a dashboard shows: only ever the given school's lessons and tablets.
+  lessonState(lessonId, schoolId) {
+    const base = { type: 'lessonState', lessons: this.listLessons(schoolId), unjoinedTablets: this.unjoinedTablets(schoolId) };
+    const found = lessonId && this.lessons.get(lessonId);
+    const lesson = found && found.schoolId === schoolId ? found : null;
     if (!lesson) return { ...base, lesson: null, lessonId, ended: !!lessonId };
 
     const nameCounts = new Map();
@@ -700,7 +716,7 @@ export class Hub {
 
   sendLessonState2Teacher(entry) {
     if (entry.ws.readyState !== 1) return;
-    entry.ws.send(JSON.stringify(this.lessonState(entry.lessonId)));
+    entry.ws.send(JSON.stringify(this.lessonState(entry.lessonId, entry.schoolId)));
   }
 
   // Batches updates so 30 tablets reporting at once cause one redraw, not 30.
@@ -716,6 +732,38 @@ export class Hub {
         if (all || ids.has(entry.lessonId)) this.sendLessonState2Teacher(entry);
       }
     }, 250);
+  }
+
+  // Signs out a school's dashboards (school suspended, deleted or password changed).
+  closeSchoolDashboards(schoolId) {
+    for (const entry of [...this.teachers]) {
+      if (entry.schoolId === schoolId) entry.ws.close(4002, 'Signed out');
+    }
+  }
+
+  // Numbers only, for the admin page: never names or what tablets are doing.
+  schoolStats(schoolId, now = Date.now()) {
+    const tablets = this.store.listTablets(schoolId);
+    const weekAgo = now - 7 * 24 * 60 * 60 * 1000;
+    const versions = {};
+    let onlineNow = 0;
+    let seenThisWeek = 0;
+    for (const t of tablets) {
+      if (this.devices.has(t.id)) onlineNow += 1;
+      const seen = this.devices.has(t.id) ? now : this.lastSeen.get(t.id) || t.lastSeen || 0;
+      if (seen >= weekAgo) seenThisWeek += 1;
+      const h = this.health.get(t.id);
+      if (h && h.appVersion) versions[h.appVersion] = (versions[h.appVersion] || 0) + 1;
+    }
+    const lessons = [...this.lessons.values()].filter((l) => l.schoolId === schoolId);
+    return {
+      tablets: tablets.length,
+      onlineNow,
+      seenThisWeek,
+      appVersions: versions,
+      lessonsNow: lessons.length,
+      pupilsNow: lessons.reduce((n, l) => n + l.participants.size, 0),
+    };
   }
 
   // Something every dashboard shows changed (running lessons, unjoined tablets).

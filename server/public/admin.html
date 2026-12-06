@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Classroom Hub – Admin</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/admin.js" defer></script>
+</head>
+<body class="admin">
+  <header class="topbar">
+    <h1>Classroom Hub <span class="school-name">Admin</span></h1>
+    <div class="topbar-controls" id="adminControls" hidden>
+      <button type="button" id="addSchoolBtn" class="primary">Add a school</button>
+      <button type="button" id="logoutBtn" class="quiet">Sign out</button>
+    </div>
+  </header>
+
+  <main id="offView" class="view narrow" hidden>
+    <section class="panel">
+      <h2>The admin page isn't set up</h2>
+      <p class="hint">Run <code>npm run admin-setup</code> to make an authenticator key, then add
+        <code>ADMIN_PASSWORD</code> and <code>ADMIN_TOTP_SECRET</code> to the hub's settings and deploy. See the README.</p>
+    </section>
+  </main>
+
+  <main id="signInView" class="view narrow" hidden>
+    <form class="panel" id="signInForm">
+      <h2>Admin sign-in</h2>
+      <label for="adminPassword">Admin password</label>
+      <input id="adminPassword" class="wide" type="password" autocomplete="current-password" required>
+      <label for="adminCode">Code from your authenticator app</label>
+      <input id="adminCode" class="wide" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required>
+      <button type="submit" class="primary big">Sign in</button>
+      <p class="error" id="signInError" role="alert"></p>
+    </form>
+  </main>
+
+  <main id="schoolsView" class="view" hidden>
+    <section class="panel">
+      <h2>Schools</h2>
+      <p class="hint" id="schoolsNote">Numbers only: this page never shows pupils' names or what tablets are doing.</p>
+      <div class="table-wrap">
+        <table class="pupil-table admin-table">
+          <thead><tr>
+            <th>School</th><th>Code</th><th>Status</th><th>Tablets</th><th>App</th>
+            <th>Lessons now</th><th>Last teacher sign-in</th><th></th>
+          </tr></thead>
+          <tbody id="schoolRows"></tbody>
+        </table>
+      </div>
+      <p class="error" id="schoolsError" role="alert"></p>
+    </section>
+    <section class="panel">
+      <h2>Admin log</h2>
+      <p class="hint">Admin sign-ins and changes to schools, newest first.</p>
+      <div class="table-wrap">
+        <table class="pupil-table">
+          <thead><tr><th>When</th><th>What happened</th><th>Details</th></tr></thead>
+          <tbody id="logRows"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="schoolDialog">
+    <form id="schoolForm">
+      <h2 id="schoolDialogTitle">Add a school</h2>
+      <label for="fName">School name</label>
+      <input id="fName" class="wide" maxlength="80" required>
+      <label for="fCouncil">Council</label>
+      <input id="fCouncil" class="wide" maxlength="60">
+      <label for="fTown">Town</label>
+      <input id="fTown" class="wide" maxlength="60">
+      <p class="hint" id="schoolDialogHint">A school code and a teacher password are made for you.</p>
+      <p class="error" id="schoolFormError" role="alert"></p>
+      <div class="row-btns">
+        <button type="submit" class="primary">Save</button>
+        <button type="button" id="schoolCancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="secretDialog">
+    <h2 id="secretTitle">School added</h2>
+    <dl class="secret-list">
+      <dt>School</dt><dd id="secretSchool"></dd>
+      <dt>School code</dt><dd class="code-text" id="secretCode"></dd>
+      <dt>Teacher password</dt><dd class="code-text" id="secretPassword"></dd>
+      <dt>Sign-in link</dt><dd id="secretLink"></dd>
+    </dl>
+    <p class="hint"><strong>The password is only shown now.</strong> Send it to the school separately from the link.
+      You can make a new one at any time.</p>
+    <form method="dialog"><button class="primary">Done</button></form>
+  </dialog>
+</body>
+</html>

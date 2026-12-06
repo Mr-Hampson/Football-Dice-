@@ -9,7 +9,7 @@
 </head>
 <body>
   <header class="topbar">
-    <h1>Classroom Hub</h1>
+    <h1>Classroom Hub <span class="school-name" id="schoolName"></span></h1>
     <div class="topbar-controls" id="topbarControls" hidden>
       <button type="button" id="navLesson" class="nav">Lesson</button>
       <button type="button" id="navTablets" class="nav">Tablets</button>
@@ -36,6 +36,10 @@
       <p class="landing-lead">See which app each tablet is on, notice a raised hand, and open a link on every screen at once.</p>
 
       <form id="loginForm" class="signin">
+        <div id="schoolField" hidden>
+          <label for="schoolCode">School code</label>
+          <input id="schoolCode" class="school-code" autocomplete="organization" autocapitalize="characters" spellcheck="false" maxlength="12">
+        </div>
         <label for="password">Teacher password</label>
         <div class="password-field">
           <input id="password" type="password" autocomplete="current-password" required>
@@ -216,7 +220,7 @@
   <dialog id="codeDialog">
     <h2>Tablet setup code</h2>
     <p class="code" id="codeValue"></p>
-    <p class="hint">Hub address: <strong id="codeServer"></strong><br>Valid for 24 hours, for any number of tablets.</p>
+    <p class="hint">Hub address: <strong id="codeServer"></strong><br>Valid for 24 hours, for any number of tablets at <span id="codeSchool">your school</span>.</p>
     <form method="dialog"><button class="primary">Done</button></form>
   </dialog>
 </body>

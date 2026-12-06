@@ -8,7 +8,8 @@
   "scripts": {
     "start": "node src/server.js",
     "simulate": "node tools/simulate-tablets.js",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "admin-setup": "node tools/admin-setup.js"
   },
   "engines": {
     "node": ">=20"

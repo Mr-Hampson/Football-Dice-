@@ -5,7 +5,11 @@
 //
 // Configuration (environment variables):
 //   PORT              port to listen on (default 3000)
-//   TEACHER_PASSWORD  shared teacher password (prototype only - see README)
+//   TEACHER_PASSWORD  the first school's teacher password, used once to create
+//                     that school (later changes are made on the admin page)
+//   FIRST_SCHOOL_NAME name for that first school (can be changed on the admin page)
+//   ADMIN_PASSWORD    with ADMIN_TOTP_SECRET, turns on the admin page (/admin)
+//   ADMIN_TOTP_SECRET authenticator-app key for the admin page (npm run admin-setup)
 //   DATA_DIR          where the JSON data file and audit log live (default ./data)
 //   COOKIE_SECURE     set to "true" when served over HTTPS (it should be!)
 //   LESSON_MAX_MINUTES lessons end automatically after this long (default 120)
@@ -23,7 +27,8 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { WebSocketServer } from 'ws';
-import { Store } from './store.js';
+import { Store, normaliseCode, checkPassword, hashPassword } from './store.js';
+import { checkTotp } from './totp.js';
 import { Hub } from './hub.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -77,6 +82,9 @@ function safeEqual(a, b) {
 
 export function createApp({
   password,
+  firstSchoolName = '',
+  adminPassword = '',
+  adminTotpSecret = '',
   dataDir = null,
   cookieSecure = false,
   auditKey: auditKeyInput = null,
@@ -89,8 +97,14 @@ export function createApp({
   releasesApi = 'https://api.github.com/repos/Mr-Hampson/Football-Dice-/releases/latest',
   log = console.log,
 } = {}) {
-  if (!password) throw new Error('A teacher password is required');
-  const store = new Store(dataDir ? path.join(dataDir, 'store.json') : null);
+  const store = new Store(dataDir ? path.join(dataDir, 'store.json') : null, {
+    firstSchool: password ? { name: firstSchoolName, password } : null,
+  });
+  if (!store.listSchools().length) throw new Error('A teacher password is required to create the first school');
+  const adminEnabled = !!(adminPassword && adminTotpSecret);
+  // Compared against when the school code is unknown, so a wrong code takes
+  // as long to reject as a wrong password.
+  const dummyHash = hashPassword(crypto.randomBytes(8).toString('hex'));
 
   // The audit log records what teachers DO (start lessons, send links),
   // never what pupils do.
@@ -160,20 +174,64 @@ export function createApp({
     return versionCache.value;
   }
 
+  // Audit entries from before schools existed have no school: they belong to
+  // the first school. Admin entries are only shown on the admin page.
+  function auditForSchool(schoolId) {
+    return readAudit().filter((e) => e.scope !== 'admin'
+      && ('schoolId' in e ? e.schoolId : store.legacySchoolId) === schoolId);
+  }
+
   const hub = new Hub(store, { audit, lessonMaxMs: lessonMaxMinutes * 60 * 1000, deviceConfig });
-  const sessions = new Map(); // token -> expiresAt
+  const sessions = new Map(); // token -> { expiresAt, schoolId }
+  const adminSessions = new Map(); // token -> expiresAt
+  const ADMIN_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
+  let lastAdminTotpStep = -1; // each one-time code works once
   const loginLimiter = makeFailureLimiter(10, 15 * 60 * 1000);
   const setupLimiter = makeFailureLimiter(30, 15 * 60 * 1000);
+  const adminLimiter = makeFailureLimiter(5, 15 * 60 * 1000);
 
-  function isTeacher(req) {
+  // The signed-in teacher's session ({ schoolId }), or null. A session ends
+  // if its school is suspended or deleted.
+  function teacherSession(req) {
     const token = parseCookies(req.headers.cookie).hub_session;
-    const expiresAt = token && sessions.get(token);
+    const session = token && sessions.get(token);
+    if (!session) return null;
+    const school = store.getSchool(session.schoolId);
+    if (Date.now() > session.expiresAt || !school || !school.active) {
+      sessions.delete(token);
+      return null;
+    }
+    return session;
+  }
+
+  function isAdmin(req) {
+    if (!adminEnabled) return false;
+    const token = parseCookies(req.headers.cookie).hub_admin;
+    const expiresAt = token && adminSessions.get(token);
     if (!expiresAt) return false;
     if (Date.now() > expiresAt) {
-      sessions.delete(token);
+      adminSessions.delete(token);
       return false;
     }
     return true;
+  }
+
+  // Signs everyone at a school out (password changed, suspended or deleted).
+  function signOutSchool(schoolId) {
+    for (const [token, session] of sessions) if (session.schoolId === schoolId) sessions.delete(token);
+    hub.closeSchoolDashboards(schoolId);
+  }
+
+  // Readable passwords for new schools: four groups of four, no lookalikes.
+  function generatePassword() {
+    const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
+    const groups = [];
+    for (let g = 0; g < 4; g++) {
+      let part = '';
+      for (let i = 0; i < 4; i++) part += alphabet[crypto.randomInt(alphabet.length)];
+      groups.push(part);
+    }
+    return groups.join('-');
   }
 
   // Behind a hosting service's proxy (e.g. Render), every request arrives
@@ -276,114 +334,147 @@ export function createApp({
     fs.createReadStream(file).pipe(res);
   }
 
-  // Routes are matched in order: [method, regex, needsTeacher, handler].
+  // Routes are matched in order: [method, regex, who, handler].
+  // who: false (anyone), 'teacher' (signed in to a school) or 'admin'.
+  // Teacher handlers get the session ({ schoolId }) and only ever touch that
+  // school's lessons, tablets and setups.
   const routes = [
+    // Whether the sign-in page needs a school code: not while there's only one school.
+    ['GET', /^\/api\/login-info$/, false, async (req, res) => send(res, 200, { needsSchoolCode: store.activeSchools().length !== 1 })],
     ['POST', /^\/api\/login$/, false, async (req, res) => {
-      if (loginLimiter.blocked(clientIp(req))) return send(res, 429, { error: 'Too many attempts. Wait a few minutes.' });
+      const ip = clientIp(req);
+      if (loginLimiter.blocked(ip)) return send(res, 429, { error: 'Too many attempts. Wait a few minutes.' });
       const body = await readJson(req);
-      if (!safeEqual(body.password || '', password)) {
-        loginLimiter.fail(clientIp(req));
-        audit('teacher.login.failed', { ip: clientIp(req) });
-        return send(res, 401, { error: 'Wrong password' });
+      const code = normaliseCode(body.school);
+      let school = null;
+      if (code) school = store.getSchool(code);
+      else {
+        const active = store.activeSchools();
+        if (active.length !== 1) return send(res, 400, { error: 'Enter your school code', needsSchoolCode: true });
+        school = active[0];
       }
+      const passwordOk = checkPassword(body.password || '', school ? school.passwordHash : dummyHash) && !!school;
+      if (!passwordOk) {
+        loginLimiter.fail(ip);
+        audit('teacher.login.failed', { schoolId: school ? school.id : null, ip });
+        return send(res, 401, { error: code ? 'Wrong school code or password' : 'Wrong password' });
+      }
+      if (!school.active) return send(res, 403, { error: "This school's account is paused. Contact the hub's administrator." });
       const token = crypto.randomBytes(32).toString('base64url');
-      sessions.set(token, Date.now() + SESSION_TTL_MS);
-      audit('teacher.login', { ip: clientIp(req) });
+      sessions.set(token, { expiresAt: Date.now() + SESSION_TTL_MS, schoolId: school.id });
+      store.recordLogin(school.id);
+      audit('teacher.login', { schoolId: school.id, ip });
       const cookie = `hub_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_TTL_MS / 1000}${cookieSecure ? '; Secure' : ''}`;
-      return send(res, 200, { ok: true }, { 'Set-Cookie': cookie });
+      return send(res, 200, { ok: true, school: { id: school.id, name: school.name } }, { 'Set-Cookie': cookie });
     }],
     ['POST', /^\/api\/logout$/, false, async (req, res) => {
       sessions.delete(parseCookies(req.headers.cookie).hub_session);
       return send(res, 200, { ok: true }, { 'Set-Cookie': 'hub_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
     }],
-    ['GET', /^\/api\/me$/, false, async (req, res) => send(res, 200, { teacher: isTeacher(req) })],
+    ['GET', /^\/api\/me$/, false, async (req, res) => {
+      const session = teacherSession(req);
+      const school = session && store.getSchool(session.schoolId);
+      return send(res, 200, { teacher: !!session, school: school ? { id: school.id, name: school.name } : null });
+    }],
 
     // ---- Lessons (teacher) ----
-    ['GET', /^\/api\/lessons$/, true, async (req, res) => send(res, 200, { lessons: hub.listLessons() })],
+    ['GET', /^\/api\/lessons$/, 'teacher', async (req, res, m, s) => send(res, 200, { lessons: hub.listLessons(s.schoolId) })],
     // Same data the dashboard normally gets over its live connection. Used
     // as a fallback when a network blocks WebSockets.
-    ['GET', /^\/api\/state$/, true, async (req, res) => {
+    ['GET', /^\/api\/state$/, 'teacher', async (req, res, m, s) => {
       const lessonId = new URL(req.url, 'http://localhost').searchParams.get('lessonId');
-      return send(res, 200, hub.lessonState(lessonId && /^[a-f0-9]{16}$/.test(lessonId) ? lessonId : null));
+      return send(res, 200, hub.lessonState(lessonId && /^[a-f0-9]{16}$/.test(lessonId) ? lessonId : null, s.schoolId));
     }],
-    ['POST', /^\/api\/lessons$/, true, async (req, res) => {
-      const lesson = hub.startLesson(await readJson(req));
+    ['POST', /^\/api\/lessons$/, 'teacher', async (req, res, m, s) => {
+      const lesson = hub.startLesson(s.schoolId, await readJson(req));
       return send(res, 201, { id: lesson.id, joinCode: lesson.joinCode });
     }],
-    ['POST', /^\/api\/lessons\/([a-f0-9]+)\/end$/, true, async (req, res, [lessonId]) => {
+    ['POST', /^\/api\/lessons\/([a-f0-9]+)\/end$/, 'teacher', async (req, res, [lessonId], s) => {
+      hub.getLesson(lessonId, s.schoolId);
       hub.endLesson(lessonId);
       return send(res, 200, { ok: true });
     }],
-    ['PUT', /^\/api\/lessons\/([a-f0-9]+)\/allowed$/, true, async (req, res, [lessonId]) => {
+    ['PUT', /^\/api\/lessons\/([a-f0-9]+)\/allowed$/, 'teacher', async (req, res, [lessonId], s) => {
+      hub.getLesson(lessonId, s.schoolId);
       const lesson = hub.updateAllowed(lessonId, await readJson(req));
       return send(res, 200, { allowedDomains: lesson.allowedDomains, allowedApps: lesson.allowedApps });
     }],
-    ['POST', /^\/api\/lessons\/([a-f0-9]+)\/links$/, true, async (req, res, [lessonId]) => {
+    ['POST', /^\/api\/lessons\/([a-f0-9]+)\/links$/, 'teacher', async (req, res, [lessonId], s) => {
+      hub.getLesson(lessonId, s.schoolId);
       const link = hub.sendLink(lessonId, await readJson(req));
       return send(res, 201, { id: link.id, url: link.url });
     }],
-    ['POST', /^\/api\/lessons\/([a-f0-9]+)\/messages$/, true, async (req, res, [lessonId]) => {
-      const m = hub.sendMessage(lessonId, await readJson(req));
-      return send(res, 201, { id: m.id });
+    ['POST', /^\/api\/lessons\/([a-f0-9]+)\/messages$/, 'teacher', async (req, res, [lessonId], s) => {
+      hub.getLesson(lessonId, s.schoolId);
+      const msg = hub.sendMessage(lessonId, await readJson(req));
+      return send(res, 201, { id: msg.id });
     }],
-    ['POST', /^\/api\/lessons\/([a-f0-9]+)\/help\/clear$/, true, async (req, res, [lessonId]) => {
+    ['POST', /^\/api\/lessons\/([a-f0-9]+)\/help\/clear$/, 'teacher', async (req, res, [lessonId], s) => {
+      hub.getLesson(lessonId, s.schoolId);
       hub.clearHelp(lessonId, (await readJson(req)).tabletIds);
       return send(res, 200, { ok: true });
     }],
-    // ---- Saved lesson setups (teacher) ----
-    ['GET', /^\/api\/lesson-setups$/, true, async (req, res) => send(res, 200, { setups: store.listLessonSetups() })],
-    ['POST', /^\/api\/lesson-setups$/, true, async (req, res) => {
-      const result = store.saveLessonSetup(await readJson(req));
-      if (result.error) return send(res, 400, { error: result.error });
-      audit('setup.save', { title: result.setup.title, allowedDomains: result.setup.allowedDomains, replaced: result.replaced });
-      return send(res, 201, { setup: result.setup });
-    }],
-    ['DELETE', /^\/api\/lesson-setups\/([a-f0-9]+)$/, true, async (req, res, [setupId]) => {
-      const setup = store.deleteLessonSetup(setupId);
-      if (setup) audit('setup.delete', { title: setup.title });
-      return send(res, 200, { ok: true });
-    }],
-    ['GET', /^\/api\/audit$/, true, async (req, res) => {
-      const entries = readAudit().slice(-500).reverse();
-      return send(res, 200, { retentionDays: auditRetentionDays, entries });
-    }],
-    ['POST', /^\/api\/lessons\/([a-f0-9]+)\/freeze$/, true, async (req, res, [lessonId]) => {
+    ['POST', /^\/api\/lessons\/([a-f0-9]+)\/freeze$/, 'teacher', async (req, res, [lessonId], s) => {
+      hub.getLesson(lessonId, s.schoolId);
       return send(res, 200, hub.freeze(lessonId, await readJson(req)));
     }],
-    ['POST', /^\/api\/lessons\/([a-f0-9]+)\/unfreeze$/, true, async (req, res, [lessonId]) => {
+    ['POST', /^\/api\/lessons\/([a-f0-9]+)\/unfreeze$/, 'teacher', async (req, res, [lessonId], s) => {
+      hub.getLesson(lessonId, s.schoolId);
       hub.unfreeze(lessonId, await readJson(req));
       return send(res, 200, { ok: true });
     }],
-    ['POST', /^\/api\/lessons\/([a-f0-9]+)\/rename-requests$/, true, async (req, res, [lessonId]) => {
+    ['POST', /^\/api\/lessons\/([a-f0-9]+)\/rename-requests$/, 'teacher', async (req, res, [lessonId], s) => {
+      hub.getLesson(lessonId, s.schoolId);
       hub.requestRename(lessonId, (await readJson(req)).tabletIds);
       return send(res, 200, { ok: true });
     }],
-    ['POST', /^\/api\/lessons\/([a-f0-9]+)\/remove$/, true, async (req, res, [lessonId]) => {
+    ['POST', /^\/api\/lessons\/([a-f0-9]+)\/remove$/, 'teacher', async (req, res, [lessonId], s) => {
+      hub.getLesson(lessonId, s.schoolId);
       hub.removeMany(lessonId, (await readJson(req)).tabletIds);
       return send(res, 200, { ok: true });
     }],
 
-    // ---- Tablets (teacher / IT) ----
-    ['GET', /^\/api\/tablets$/, true, async (req, res) => {
-      const latest = await latestAppVersion();
-      return send(res, 200, { latestVersionCode: latest.versionCode, tablets: hub.tabletsOverview(latest.versionCode) });
+    // ---- Saved lesson setups (teacher) ----
+    ['GET', /^\/api\/lesson-setups$/, 'teacher', async (req, res, m, s) => send(res, 200, { setups: store.listLessonSetups(s.schoolId) })],
+    ['POST', /^\/api\/lesson-setups$/, 'teacher', async (req, res, m, s) => {
+      const result = store.saveLessonSetup(s.schoolId, await readJson(req));
+      if (result.error) return send(res, 400, { error: result.error });
+      audit('setup.save', { schoolId: s.schoolId, title: result.setup.title, allowedDomains: result.setup.allowedDomains, replaced: result.replaced });
+      return send(res, 201, { setup: result.setup });
     }],
-    ['POST', /^\/api\/tablets\/setup-code$/, true, async (req, res) => {
-      const entry = store.createSetupCode();
-      audit('tablet.setupCode');
+    ['DELETE', /^\/api\/lesson-setups\/([a-f0-9]+)$/, 'teacher', async (req, res, [setupId], s) => {
+      const setup = store.deleteLessonSetup(s.schoolId, setupId);
+      if (setup) audit('setup.delete', { schoolId: s.schoolId, title: setup.title });
+      return send(res, 200, { ok: true });
+    }],
+    ['GET', /^\/api\/audit$/, 'teacher', async (req, res, m, s) => {
+      const entries = auditForSchool(s.schoolId).slice(-500).reverse();
+      return send(res, 200, { retentionDays: auditRetentionDays, entries });
+    }],
+
+    // ---- Tablets (teacher / IT) ----
+    ['GET', /^\/api\/tablets$/, 'teacher', async (req, res, m, s) => {
+      const latest = await latestAppVersion();
+      return send(res, 200, { latestVersionCode: latest.versionCode, tablets: hub.tabletsOverview(s.schoolId, latest.versionCode) });
+    }],
+    ['POST', /^\/api\/tablets\/setup-code$/, 'teacher', async (req, res, m, s) => {
+      const entry = store.createSetupCode(s.schoolId);
+      audit('tablet.setupCode', { schoolId: s.schoolId });
       return send(res, 200, { code: entry.code, expiresAt: entry.expiresAt });
     }],
-    ['PUT', /^\/api\/tablets\/([a-f0-9]+)\/note$/, true, async (req, res, [tabletId]) => {
+    ['PUT', /^\/api\/tablets\/([a-f0-9]+)\/note$/, 'teacher', async (req, res, [tabletId], s) => {
+      const own = store.getTablet(tabletId);
+      if (!own || own.schoolId !== s.schoolId) return send(res, 404, { error: 'Tablet not found' });
       const tablet = store.setTabletNote(tabletId, (await readJson(req)).note);
-      if (!tablet) return send(res, 404, { error: 'Tablet not found' });
-      audit('tablet.note', { number: tablet.number, note: tablet.note || '' });
+      audit('tablet.note', { schoolId: s.schoolId, number: tablet.number, note: tablet.note || '' });
       return send(res, 200, { note: tablet.note || '' });
     }],
-    ['DELETE', /^\/api\/tablets\/([a-f0-9]+)$/, true, async (req, res, [tabletId]) => {
+    ['DELETE', /^\/api\/tablets\/([a-f0-9]+)$/, 'teacher', async (req, res, [tabletId], s) => {
       const tablet = store.getTablet(tabletId);
+      if (!tablet || tablet.schoolId !== s.schoolId) return send(res, 200, { ok: true });
       hub.forgetTablet(tabletId);
       store.removeTablet(tabletId);
-      audit('tablet.remove', { number: tablet ? tablet.number : null });
+      audit('tablet.remove', { schoolId: s.schoolId, number: tablet.number });
       return send(res, 200, { ok: true });
     }],
 
@@ -391,7 +482,8 @@ export function createApp({
     ['GET', /^\/api\/app-version$/, false, async (req, res) => send(res, 200, await latestAppVersion())],
 
     // Called once by each tablet during setup, with the school setup code
-    // and the number on the tablet's sticker.
+    // and the number on the tablet's sticker. The setup code says which
+    // school the tablet belongs to.
     ['POST', /^\/api\/device\/enrol$/, false, async (req, res) => {
       if (setupLimiter.blocked(clientIp(req))) return send(res, 429, { error: 'Too many attempts. Wait a few minutes.' });
       const body = await readJson(req);
@@ -401,9 +493,104 @@ export function createApp({
         return send(res, 400, { error: result.error });
       }
       if (result.replaced) hub.forgetTablet(result.replaced.id);
-      audit('tablet.enrol', { number: result.tablet.number, replacedExisting: !!result.replaced });
+      audit('tablet.enrol', { schoolId: result.tablet.schoolId, number: result.tablet.number, replacedExisting: !!result.replaced });
       hub.broadcastAll();
       return send(res, 200, { token: result.token, number: result.tablet.number });
+    }],
+
+    // ---- Admin: every school, numbers only ----
+    ['GET', /^\/api\/admin\/me$/, false, async (req, res) => send(res, 200, { enabled: adminEnabled, admin: isAdmin(req) })],
+    ['POST', /^\/api\/admin\/login$/, false, async (req, res) => {
+      if (!adminEnabled) return send(res, 404, { error: 'The admin page is not set up on this hub.' });
+      const ip = clientIp(req);
+      if (adminLimiter.blocked(ip)) return send(res, 429, { error: 'Too many attempts. Wait 15 minutes.' });
+      const body = await readJson(req);
+      const passwordOk = safeEqual(body.password || '', adminPassword);
+      const step = checkTotp(adminTotpSecret, body.code);
+      if (!passwordOk || step === null || step <= lastAdminTotpStep) {
+        adminLimiter.fail(ip);
+        audit('admin.login.failed', { scope: 'admin', ip });
+        return send(res, 401, { error: 'Wrong password or code' });
+      }
+      lastAdminTotpStep = step;
+      const token = crypto.randomBytes(32).toString('base64url');
+      adminSessions.set(token, Date.now() + ADMIN_SESSION_TTL_MS);
+      audit('admin.login', { scope: 'admin', ip });
+      const cookie = `hub_admin=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${ADMIN_SESSION_TTL_MS / 1000}${cookieSecure ? '; Secure' : ''}`;
+      return send(res, 200, { ok: true }, { 'Set-Cookie': cookie });
+    }],
+    ['POST', /^\/api\/admin\/logout$/, false, async (req, res) => {
+      adminSessions.delete(parseCookies(req.headers.cookie).hub_admin);
+      return send(res, 200, { ok: true }, { 'Set-Cookie': 'hub_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
+    }],
+    ['GET', /^\/api\/admin\/schools$/, 'admin', async (req, res) => {
+      const latest = await latestAppVersion();
+      const schools = store.listSchools().map((school) => {
+        const stats = hub.schoolStats(school.id);
+        const outdated = hub.tabletsOverview(school.id, latest.versionCode)
+          .filter((t) => t.problems.includes('App needs updating')).length;
+        return {
+          id: school.id,
+          name: school.name,
+          council: school.council,
+          town: school.town,
+          active: school.active,
+          createdAt: school.createdAt,
+          lastLoginAt: school.lastLoginAt,
+          ...stats,
+          outdated,
+        };
+      });
+      return send(res, 200, { latestVersionCode: latest.versionCode, schools });
+    }],
+    ['POST', /^\/api\/admin\/schools$/, 'admin', async (req, res) => {
+      const body = await readJson(req);
+      const generated = !body.password;
+      const password = body.password || generatePassword();
+      const result = store.createSchool({ ...body, password });
+      if (result.error) return send(res, 400, { error: result.error });
+      audit('admin.school.create', { scope: 'admin', schoolId: result.school.id, name: result.school.name });
+      hub.broadcastAll();
+      return send(res, 201, { school: { id: result.school.id, name: result.school.name }, password: generated ? password : undefined });
+    }],
+    ['PUT', /^\/api\/admin\/schools\/([A-Z0-9]+)$/, 'admin', async (req, res, [code]) => {
+      const body = await readJson(req);
+      const before = store.getSchool(code);
+      const result = store.updateSchool(code, { name: body.name, council: body.council, town: body.town, active: body.active });
+      if (result.error) return send(res, result.error === 'School not found' ? 404 : 400, { error: result.error });
+      const { school } = result;
+      if (before && body.active === false) {
+        hub.endSchoolLessons(school.id, 'school paused');
+        signOutSchool(school.id);
+      }
+      audit('admin.school.update', { scope: 'admin', schoolId: school.id, name: school.name, active: school.active });
+      return send(res, 200, { ok: true });
+    }],
+    ['POST', /^\/api\/admin\/schools\/([A-Z0-9]+)\/password$/, 'admin', async (req, res, [code]) => {
+      const body = await readJson(req);
+      const generated = !body.password;
+      const password = body.password || generatePassword();
+      const result = store.setSchoolPassword(code, password);
+      if (result.error) return send(res, result.error === 'School not found' ? 404 : 400, { error: result.error });
+      signOutSchool(result.school.id);
+      audit('admin.school.password', { scope: 'admin', schoolId: result.school.id, name: result.school.name });
+      return send(res, 200, { ok: true, password: generated ? password : undefined });
+    }],
+    ['DELETE', /^\/api\/admin\/schools\/([A-Z0-9]+)$/, 'admin', async (req, res, [code]) => {
+      const body = await readJson(req);
+      const school = store.getSchool(code);
+      if (!school) return send(res, 404, { error: 'School not found' });
+      if (normaliseCode(body.confirm) !== school.id) return send(res, 400, { error: 'Type the school code to confirm' });
+      hub.endSchoolLessons(school.id, 'school deleted');
+      signOutSchool(school.id);
+      const removed = store.deleteSchool(school.id);
+      for (const t of removed.tablets) hub.forgetTablet(t.id);
+      audit('admin.school.delete', { scope: 'admin', schoolId: school.id, name: school.name, tablets: removed.tablets.length });
+      return send(res, 200, { ok: true });
+    }],
+    ['GET', /^\/api\/admin\/audit$/, 'admin', async (req, res) => {
+      const entries = readAudit().filter((e) => e.scope === 'admin').slice(-300).reverse();
+      return send(res, 200, { retentionDays: auditRetentionDays, entries });
     }],
   ];
 
@@ -411,19 +598,31 @@ export function createApp({
     const { pathname } = new URL(req.url, 'http://localhost');
     try {
       if (pathname.startsWith('/api/')) {
-        for (const [method, re, needsTeacher, handler] of routes) {
+        for (const [method, re, who, handler] of routes) {
           const match = pathname.match(re);
           if (!match || req.method !== method) continue;
-          const teacherRoute = needsTeacher || /^\/api\/(login|logout|me)$/.test(pathname);
+          const teacherRoute = who === 'teacher' || /^\/api\/(login|logout|me|login-info)$/.test(pathname);
           if (teacherRoute && !teacherIpAllowed(req)) {
             return send(res, 403, { error: 'The teacher dashboard only works on the school network.' });
           }
-          if (needsTeacher && !isTeacher(req)) return send(res, 401, { error: 'Please log in' });
-          return await handler(req, res, match.slice(1));
+          let session = null;
+          if (who === 'teacher') {
+            session = teacherSession(req);
+            if (!session) return send(res, 401, { error: 'Please log in' });
+          }
+          if (who === 'admin' && !isAdmin(req)) return send(res, 401, { error: 'Please sign in to the admin page' });
+          return await handler(req, res, match.slice(1), session);
         }
         return send(res, 404, { error: 'Not found' });
       }
       if (pathname === '/healthz') return send(res, 200, 'ok');
+      // School links: /s/ABC234 opens the sign-in page with the school code filled in.
+      const schoolLink = pathname.match(/^\/s\/([A-Za-z0-9-]{1,12})\/?$/);
+      if (schoolLink) {
+        res.writeHead(302, { Location: `/?school=${normaliseCode(schoolLink[1])}`, 'Cache-Control': 'no-store', ...securityHeaders() });
+        return res.end();
+      }
+      if (pathname === '/admin' || pathname === '/admin/') return serveStatic(req, res, '/admin.html');
       // Short, easy-to-type install link for tablets: /app forwards to the
       // newest build of the pupil app.
       if (pathname === '/app' || pathname === '/app/') {
@@ -465,8 +664,9 @@ export function createApp({
       const origin = req.headers.origin;
       if (origin && new URL(origin).host !== req.headers.host) return reject(403, 'Forbidden');
       if (!teacherIpAllowed(req)) return reject(403, 'Forbidden');
-      if (!isTeacher(req)) return reject(401, 'Unauthorized');
-      teacherWss.handleUpgrade(req, socket, head, (ws) => hub.attachTeacher(keepAlive(ws)));
+      const session = teacherSession(req);
+      if (!session) return reject(401, 'Unauthorized');
+      teacherWss.handleUpgrade(req, socket, head, (ws) => hub.attachTeacher(keepAlive(ws), session.schoolId));
     } else if (pathname === '/ws/device') {
       const auth = req.headers.authorization || '';
       const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
@@ -501,7 +701,7 @@ export function createApp({
   }, 15_000);
   server.on('close', () => clearInterval(pingTimer));
 
-  return { server, store, hub, pruneAudit };
+  return { server, store, hub, pruneAudit, sessions };
 }
 
 // Settings for the tablets, from config/device-config.json.
@@ -517,15 +717,24 @@ function loadDeviceConfig() {
 
 // Run directly: `node src/server.js`
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  // Only used to create the first school, on a new hub or the first start
+  // after schools were added. After that the admin page manages passwords.
   let password = process.env.TEACHER_PASSWORD;
-  if (!password) {
+  const dataDirForCheck = process.env.DATA_DIR || path.join(here, '..', 'data');
+  const hasSchools = (() => {
+    try { return JSON.parse(fs.readFileSync(path.join(dataDirForCheck, 'store.json'), 'utf8')).schools?.length > 0; } catch { return false; }
+  })();
+  if (!password && !hasSchools) {
     password = crypto.randomBytes(6).toString('base64url');
-    console.log(`\nNo TEACHER_PASSWORD set. Temporary password for this run: ${password}\n`);
+    console.log(`\nNo TEACHER_PASSWORD set. Password for the first school: ${password}\n`);
   }
   const port = Number(process.env.PORT) || 3000;
   const { server } = createApp({
     password,
-    dataDir: process.env.DATA_DIR || path.join(here, '..', 'data'),
+    dataDir: dataDirForCheck,
+    firstSchoolName: process.env.FIRST_SCHOOL_NAME || '',
+    adminPassword: process.env.ADMIN_PASSWORD || '',
+    adminTotpSecret: process.env.ADMIN_TOTP_SECRET || '',
     cookieSecure: process.env.COOKIE_SECURE === 'true',
     auditKey: process.env.AUDIT_KEY || null,
     teacherAllowedIps: process.env.TEACHER_ALLOWED_IPS || '',
