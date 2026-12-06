@@ -79,8 +79,17 @@ Labels: **[Confirmed]** fact or agreed requirement · **[Assumption]** ·
 - **What's stored has changed** (for the DPO and section 8 of the enquiry document): the hub's disk now also holds saved lesson setups and tablet notes, alongside the tablet list, last-seen times and the encrypted audit log. Saving or deleting a setup and changing a note are recorded in the audit log (with the note's text). Still nothing about pupils is written to disk.
 - **Fix:** the landing-page change had accidentally removed the dashboard's and board page's styles. They were restored before the first deploy of that change.
 
-### Next: several schools on one hub (planned, not built)
-See [multi-school-plan.md](multi-school-plan.md): separate logins per school, an overall admin page, publishing the app on the Amazon Appstore, and a sign-up page.
+### v0.9 – several schools on one hub, and an admin page (Dec 2026, hub only)
+See [multi-school-plan.md](multi-school-plan.md) for the full plan (steps 1 and 2 are built).
+- **One shared password per school** [Decided]. Individual teacher logins later.
+- **School code**: a random, permanent 6-character code per school, so two schools with the same name are never confused. The council and town are shown alongside.
+- **Sign-in**: password only while there's one school (so nothing changes for staff now); the school code as well once there are two or more. Remembered by the browser; school links (`/s/CODE`) fill it in.
+- **Nothing changes on the tablets** [Requirement from the school]: the app, its messages and its setup are untouched. A tablet's school comes from its existing key; setup codes now belong to a school. The first start moves all existing data into the first school and keeps a copy of the old file. Rehearsed with 24 simulated tablets on data written by the previous version: all reconnected on their old keys, and pupils could join a new lesson.
+- **Separation**: each school sees only its own lessons, tablets, saved setups, live updates and audit log; a tablet can only join its own school's lessons (another school's join code counts as a wrong code). Covered by automated tests.
+- **School passwords** are stored as salted scrypt hashes. After the move, `TEACHER_PASSWORD` is no longer read; passwords are changed on the admin page, which signs that school's teachers out.
+- **Admin page** [Agreed: numbers only]: tablets set up, seen this week and online; app versions; lessons and pupils running now (counts); last teacher sign-in. Never names, lesson titles or activity. Sign-in needs a password **and** an authenticator code (each code works once; 5 wrong tries lock it for 15 minutes). Admin actions are in a separate admin log.
+- **What's stored has changed** (for the DPO and section 8): per school, its name, council, town, school code, password hash and when a teacher last signed in. Still nothing about pupils.
+- **Not yet**: the Appstore build and the sign-up page (steps 3 and 4), and the data-protection questions for hosting other schools (see the plan).
 
 ### Before roll-out (deferred by the school until closer to the trial)
 - Update the **walkthrough videos** and **teacher guide** to cover messages and freezing.

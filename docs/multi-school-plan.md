@@ -1,14 +1,15 @@
 # Plan: several schools on one hub
 
-Status: **planned, not built.** Nothing here is in the code yet. The school's
-name, the hub address and contact details stay out of this public repository.
+Status: **steps 1 and 2 are built** (Dec 2026); steps 3 and 4 are planned.
+The school's name, the hub address and contact details stay out of this
+public repository.
 
 ## Order of work
 
 | Step | What | Needs an app update? |
 |---|---|---|
-| 1 | Separate logins per school; the current login becomes the first school | No |
-| 2 | Admin page: all schools at a glance | No |
+| 1 | Separate logins per school; the current login becomes the first school (**built**) | No |
+| 2 | Admin page: all schools at a glance (**built**) | No |
 | 3 | Amazon Appstore listing | **Yes** (separate Appstore build) |
 | 4 | Sign-up page for new schools | No (but most useful after step 3) |
 
@@ -16,10 +17,10 @@ Steps 1 and 2 can be deployed without touching the tablets.
 
 ## 1. Logins per school
 
-**Schools.** Each school gets a record: a random, permanent **school ID**
-(e.g. `SCH-7K3Q`, from the same no-lookalike alphabet as join codes), its name,
+**Schools.** Each school gets a record: a random, permanent **school code**
+(e.g. `W7AVUP`, six characters from the same no-lookalike alphabet as join codes), its name,
 local authority and town (two schools with the same name are told apart by
-ID, council and town), a hashed password (scrypt, never stored as text), when
+code, council and town), a hashed password (scrypt, never stored as text), when
 it was created, and whether it's active or suspended.
 
 **Everything gets a school.** Tablets, setup codes, saved lesson setups,
@@ -33,16 +34,16 @@ request is limited to the signed-in school:
 
 **Signing in.** Teachers enter a **school code** and the school's password.
 The browser remembers the school code, so in practice teachers type only the
-password, as now. A school-specific link (`/s/SCH-7K3Q`) fills in the code for
-bookmarks.
+password, as now. A school-specific link (`/s/W7AVUP`) fills in the code for
+bookmarks. While the hub has only one school, the code isn't asked for.
 
 **Moving the current school over (no tablet changes).** On the first start
 after the update, if there are no schools yet, the hub creates one from two
 Render settings: `FIRST_SCHOOL_NAME` (set on Render, not in the repository)
 and the existing `TEACHER_PASSWORD`. Every existing tablet, setup and audit
 entry is assigned to it. Tablets keep their keys, so nothing needs to be
-redone on the trolley. The school code is shown on the admin page and in the
-dashboard's top bar.
+redone on the trolley. The school's name is shown in the dashboard's top bar,
+and its code on the admin page.
 
 **Later:** individual teacher logins (each teacher with their own email and
 password, or Glow / Microsoft sign-in) fit on top of this: a teacher belongs

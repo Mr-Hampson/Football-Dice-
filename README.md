@@ -3,6 +3,9 @@
 A teacher dashboard that shows, at a glance, whether each pupil's Amazon Fire
 tablet is **on task**, and lets the teacher send links to the class.
 
+One hub can serve **several schools**. Each school has its own school code,
+teacher password, tablets and saved setups, and never sees another school's.
+
 Tablets are **shared and numbered**. Each lesson, the teacher shows a
 **join code**, and pupils type it into the Classroom Hub app with their
 first name and surname initial (e.g. "Amy K"). Several lessons can run at once.
@@ -51,11 +54,36 @@ make outgoing connections over the normal secure web port (443).
 ### Privacy by design
 - Nothing is monitored until a pupil joins a lesson, and monitoring stops when it ends (automatically after 2 hours at most).
 - **No pupil names are stored.** Names exist in memory for the lesson only.
-- What the server stores on disk: each tablet's number, a hash of its key, when it last connected (not who was using it) and any staff note; saved lesson setups (a lesson name and its sites); and the audit log. Staff are asked not to write pupils' names in tablet notes.
+- What the server stores on disk: each school's name, council, town, school code, a hash of its teacher password and when a teacher last signed in; each tablet's number, a hash of its key, when it last connected (not who was using it) and any staff note; saved lesson setups (a lesson name and its sites); and the audit log. Staff are asked not to write pupils' names in tablet notes.
 - The tablet decides on-task/off-task itself. A site is named to the server only when it is **off** the lesson list.
 - Pupil activity is held in server memory only and cleared when the lesson ends. Nothing about what pupils did is written to disk.
 - The audit log (`data/audit.log`) records teacher actions: signing in, starting and ending lessons, links and messages sent (including the message text), freezing, removing a pupil from a lesson, setting up tablets, notes and saved setups. It is encrypted on disk and entries are deleted after 120 days.
 - The tablet shows a permanent notification saying when activity is being shared.
+
+## Several schools and the admin page
+
+- Every school has a permanent **school code** (e.g. `W7AVUP`) and its own
+  shared teacher password. Teachers only see their own school.
+- While the hub has **one school**, teachers sign in with just the password,
+  as before. With two or more, the sign-in page also asks for the school
+  code. The browser remembers it, and a school link (`/s/W7AVUP`) fills it in.
+- The first school is created automatically from `TEACHER_PASSWORD` and
+  `FIRST_SCHOOL_NAME` the first time the hub starts (including the first start
+  after updating an older hub: its tablets, setups and audit log become that
+  school's, and tablets carry on with nothing to redo). A copy of the old data
+  file is kept as `store.json.before-schools`. After that, `TEACHER_PASSWORD`
+  is no longer read: change passwords on the admin page.
+- The **admin page** (`/admin`) lists every school with numbers only (tablets,
+  app versions, lessons running, last teacher sign-in), and lets you add, edit,
+  pause or delete a school and make a new teacher password. It never shows
+  pupils' names or what tablets are doing.
+
+**Turning on the admin page:** run `npm run admin-setup` in `server/`. It prints
+a setup key: add it to an authenticator app (Microsoft or Google Authenticator,
+"enter a setup key", time-based). On Render, add `ADMIN_TOTP_SECRET` (the key)
+and `ADMIN_PASSWORD` (a long password of your own), then deploy. Signing in
+needs both the password and the 6-digit code. Without both settings the admin
+page stays off.
 
 ## Folders
 
@@ -132,9 +160,14 @@ The repository includes `render.yaml`, which sets everything up on
    `claude/fire-tablets-classroom-system-trytro`, then **Apply**.
 3. Wait for the first deploy (a few minutes). The hub's address is shown at
    the top of the service page, e.g. `https://classroom-hub-xxxx.onrender.com`.
-4. The teacher password is in the service's **Environment** tab
-   (`TEACHER_PASSWORD`). You can change it there.
-5. Security settings, also in the **Environment** tab:
+4. The first school's teacher password is in the service's **Environment**
+   tab (`TEACHER_PASSWORD`). It's only read when the first school is created;
+   after that, change passwords on the admin page.
+5. Schools and admin, also in the **Environment** tab (see *Several schools*):
+   - `FIRST_SCHOOL_NAME`: the first school's name. Optional: it can be
+     renamed on the admin page.
+   - `ADMIN_PASSWORD` and `ADMIN_TOTP_SECRET`: turn on the admin page.
+6. Security settings, also in the **Environment** tab:
    - `AUDIT_KEY`: encrypts the audit log on disk. Created for new setups; for an
      existing service, add it with a long random value and never change it.
    - `TEACHER_ALLOWED_IPS` (optional, **not used at present**): the school's
@@ -143,8 +176,8 @@ The repository includes `render.yaml`, which sets everything up on
 
 What it sets up: the Starter plan plus a 1 GB disk, in Frankfurt (EU). Render
 has no UK region; confirm the location with the DPO. The disk holds the
-tablet list, saved lesson setups and the encrypted audit log, never anything
-about pupils.
+schools, the tablet list, saved lesson setups and the encrypted audit log,
+never anything about pupils.
 
 **Updating the hub:** automatic deploys are off, because an update restarts the
 hub and ends any running lessons. After changes are pushed, press
@@ -164,7 +197,7 @@ when it next connects, with no app update needed.
 
 - **Silk website detection depends on Silk's layout.** It works on the school's tablets, but Amazon doesn't document Silk's screen layout, so a Silk update could break it (see *If Silk changes*).
 - **Pupils can switch monitoring off** (force-stop, remove permissions, airplane mode). Without device-management control, this can't be prevented. The dashboard shows it as *Not connected* or *Can't tell*.
-- **One shared teacher password**, no individual staff accounts yet. Glow/Microsoft sign-in is a later step.
+- **One shared teacher password per school**, no individual staff accounts yet. Glow/Microsoft sign-in is a later step.
 - **Pupils can type someone else's name.** The tablet number on each card and the "retype name" request are the safeguards.
 - **Shared Amazon account**: logins and history in Silk carry over to the next pupil. This needs a school "sign out at the end of the lesson" rule.
 - **Domain-level only**: allowing `bbc.co.uk` allows all of the BBC site.
