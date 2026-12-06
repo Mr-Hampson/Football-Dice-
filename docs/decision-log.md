@@ -68,6 +68,20 @@ Labels: **[Confirmed]** fact or agreed requirement · **[Assumption]** ·
 - **Questions:** (1) Is EU hosting acceptable, or UK only? (2) Are US-owned providers acceptable with a DPA and the UK-US data bridge? (3) Is there an existing cloud agreement (e.g. Azure UK South)? (4) What supplier evidence is needed (ISO 27001, SOC 2, Cyber Essentials)? (5) Does Render encrypt disks at rest, and who on its staff can access servers?
 - If UK-only is required: move the hub (it runs on any host via the Dockerfile; about a day of work) and re-set up each tablet with the new address (about a minute each, and permissions are kept).
 
+### v0.8 – lesson tools (Nov–Dec 2026, hub only)
+- **Presets for school services** [Agreed]: Teams / Microsoft 365, Achieve (hashtag-learning.co.uk) and e-Sgoil, each including the sign-in pages they need. Unticking one preset keeps the sites another ticked preset still needs (Teams and Achieve share the Microsoft sign-in page).
+- **Tablets page sorting** by number, status, last seen, app, battery or problems. The choice is remembered on each computer.
+- **Last-seen times saved to disk** (at most every 10 minutes), so a deploy doesn't make every tablet look unused. Tablets with no saved time show "not since hub update" until they next connect. This records the tablet, never the pupil.
+- **App checks for updates whenever it's opened**, as well as at start-up and every 6 hours (Test build 40).
+- **New landing and sign-in page** ("the trolley"), with the font self-hosted so the strict content security policy still allows no outside files.
+- **Saved lesson setups** [Agreed]: a lesson name plus its on-task sites, shared by everyone who signs in, up to 50. Saving with an existing name replaces it.
+- **Tablet notes** [Agreed]: up to 80 characters per tablet, e.g. "Away for repair". A tablet with a note isn't flagged as "Not seen for 3+ days". Staff are asked not to write pupils' names in notes.
+- **What's stored has changed** (for the DPO and section 8 of the enquiry document): the hub's disk now also holds saved lesson setups and tablet notes, alongside the tablet list, last-seen times and the encrypted audit log. Saving or deleting a setup and changing a note are recorded in the audit log (with the note's text). Still nothing about pupils is written to disk.
+- **Fix:** the landing-page change had accidentally removed the dashboard's and board page's styles. They were restored before the first deploy of that change.
+
+### Next: several schools on one hub (planned, not built)
+See [multi-school-plan.md](multi-school-plan.md): separate logins per school, an overall admin page, publishing the app on the Amazon Appstore, and a sign-up page.
+
 ### Before roll-out (deferred by the school until closer to the trial)
 - Update the **walkthrough videos** and **teacher guide** to cover messages and freezing.
 - Update the **pupil poster's** "what your teacher can see" box: the teacher can also send messages and freeze screens for up to 5 minutes. This is needed for transparency before pupils use those features.

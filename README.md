@@ -7,16 +7,15 @@ Tablets are **shared and numbered**. Each lesson, the teacher shows a
 **join code**, and pupils type it into the Classroom Hub app with their
 first name and surname initial (e.g. "Amy K"). Several lessons can run at once.
 
-> **Status: prototype for a feasibility test.** Use it with test tablets and
-> made-up pupil names until the school's Data Protection Officer has approved
-> it (see [docs/decision-log.md](docs/decision-log.md)). It has not yet been
-> run on a real Fire tablet.
+> **Status: school trial.** The app is installed on a class set of Fire HD 10
+> (13th Gen) tablets and is being used in lessons. Wider use depends on the
+> Data Protection Officer's approval (see [docs/decision-log.md](docs/decision-log.md)).
 
 ```
  Teacher laptop (web browser)            Hub server (internet, HTTPS)          Pupil Fire tablets
  ┌──────────────────────────┐   wss    ┌─────────────────────────────┐  wss   ┌──────────────────────┐
  │ Dashboard: pupil cards,  │◄────────►│ Node.js                     │◄──────►│ Classroom Hub app     │
- │ start lesson, send link  │          │ classes/pupils: JSON file   │        │ works out on/off task │
+ │ start lesson, send link  │          │ tablets, setups: JSON file  │        │ works out on/off task │
  └──────────────────────────┘          │ live activity: memory only  │        │ on the tablet itself  │
                                        └─────────────────────────────┘        └──────────────────────┘
 ```
@@ -35,7 +34,7 @@ make outgoing connections over the normal secure web port (443).
 | Connection status | Each tablet keeps a live connection; no message for 45 s means "Not connected" |
 | On task / off task | The teacher picks the allowed sites when starting a lesson; links they send are added automatically |
 | Which app is in use | Android's *Usage access* permission (`UsageStatsManager`) |
-| Which website (Silk) | **Experimental.** An accessibility service reads Silk's address bar. Only the domain is kept (e.g. `bbc.co.uk`) |
+| Which website (Silk) | An accessibility service reads Silk's address bar (proven on the Fire HD 10, 13th Gen). Only the domain is kept (e.g. `bbc.co.uk`) |
 | Send a link to everyone or to selected pupils | Tap pupil cards to select them. The tablet shows a notification; tapping it opens Silk |
 | Message pupils | One-tap or typed messages pop up over any app until the pupil presses OK (✓ received, ✓✓ seen) |
 | Freeze screens | Covers tablets with "Eyes on your teacher" for up to 5 minutes; unfreeze any time |
@@ -46,13 +45,16 @@ make outgoing connections over the normal secure web port (443).
 | Tablet health | The Tablets page shows app version, battery and permissions, and flags problems |
 | Audit log | Teacher actions, viewable in the dashboard and deleted after 120 days |
 | Received / opened ticks | The tablet confirms when the notification arrives and when it's tapped |
+| Saved lesson setups | Save a lesson name and its on-task sites (e.g. "S3 Science": Teams + Achieve) and start it again in one tap. Shared by all staff |
+| Tablet notes | A short note on the Tablets page, e.g. "Away for repair". A tablet with a note isn't flagged for not being seen |
 
 ### Privacy by design
 - Nothing is monitored until a pupil joins a lesson, and monitoring stops when it ends (automatically after 2 hours at most).
-- **No pupil names are stored.** Names exist in memory for the lesson only. The server stores only tablet numbers, and when each tablet last connected (not who was using it).
+- **No pupil names are stored.** Names exist in memory for the lesson only.
+- What the server stores on disk: each tablet's number, a hash of its key, when it last connected (not who was using it) and any staff note; saved lesson setups (a lesson name and its sites); and the audit log. Staff are asked not to write pupils' names in tablet notes.
 - The tablet decides on-task/off-task itself. A site is named to the server only when it is **off** the lesson list.
 - Pupil activity is held in server memory only and cleared when the lesson ends. Nothing about what pupils did is written to disk.
-- The audit log (`data/audit.log`) records teacher actions: log in, start or end a lesson, send a link.
+- The audit log (`data/audit.log`) records teacher actions: signing in, starting and ending lessons, links and messages sent (including the message text), freezing, removing a pupil from a lesson, setting up tablets, notes and saved setups. It is encrypted on disk and entries are deleted after 120 days.
 - The tablet shows a permanent notification saying when activity is being shared.
 
 ## Folders
@@ -135,12 +137,14 @@ The repository includes `render.yaml`, which sets everything up on
 5. Security settings, also in the **Environment** tab:
    - `AUDIT_KEY`: encrypts the audit log on disk. Created for new setups; for an
      existing service, add it with a long random value and never change it.
-   - `TEACHER_ALLOWED_IPS` (optional): the school's public IP address(es), so
-     the dashboard only works in school. Tablets are not affected.
+   - `TEACHER_ALLOWED_IPS` (optional, **not used at present**): the school's
+     public IP address(es), so the dashboard only works in school. Tablets are
+     not affected. It's off because staff need access from home.
 
 What it sets up: the Starter plan plus a 1 GB disk, in Frankfurt (EU). Render
-has no UK region; confirm the location with the DPO. The disk holds only the
-list of set-up tablets.
+has no UK region; confirm the location with the DPO. The disk holds the
+tablet list, saved lesson setups and the encrypted audit log, never anything
+about pupils.
 
 **Updating the hub:** automatic deploys are off, because an update restarts the
 hub and ends any running lessons. After changes are pushed, press
@@ -158,11 +162,11 @@ when it next connects, with no app update needed.
 
 ## Known limitations (prototype)
 
-- **Silk website detection is unproven.** Amazon doesn't document Silk's screen layout. The app's *Technical details* screen shows what it can detect; see the test plan.
+- **Silk website detection depends on Silk's layout.** It works on the school's tablets, but Amazon doesn't document Silk's screen layout, so a Silk update could break it (see *If Silk changes*).
 - **Pupils can switch monitoring off** (force-stop, remove permissions, airplane mode). Without device-management control, this can't be prevented. The dashboard shows it as *Not connected* or *Can't tell*.
 - **One shared teacher password**, no individual staff accounts yet. Glow/Microsoft sign-in is a later step.
 - **Pupils can type someone else's name.** The tablet number on each card and the "retype name" request are the safeguards.
 - **Shared Amazon account**: logins and history in Silk carry over to the next pupil. This needs a school "sign out at the end of the lesson" rule.
 - **Domain-level only**: allowing `bbc.co.uk` allows all of the BBC site.
 - Opening a link needs a tap from the pupil. Android doesn't let apps push pages onto the screen.
-- No screen view, app blocking or locking. These are out of scope for the MVP.
+- No screen view or app blocking. **Freeze** covers the screen for up to 5 minutes but isn't a true device lock: a forced restart still works.
