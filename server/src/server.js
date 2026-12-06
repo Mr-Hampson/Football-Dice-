@@ -330,6 +330,19 @@ export function createApp({
       hub.clearHelp(lessonId, (await readJson(req)).tabletIds);
       return send(res, 200, { ok: true });
     }],
+    // ---- Saved lesson setups (teacher) ----
+    ['GET', /^\/api\/lesson-setups$/, true, async (req, res) => send(res, 200, { setups: store.listLessonSetups() })],
+    ['POST', /^\/api\/lesson-setups$/, true, async (req, res) => {
+      const result = store.saveLessonSetup(await readJson(req));
+      if (result.error) return send(res, 400, { error: result.error });
+      audit('setup.save', { title: result.setup.title, allowedDomains: result.setup.allowedDomains, replaced: result.replaced });
+      return send(res, 201, { setup: result.setup });
+    }],
+    ['DELETE', /^\/api\/lesson-setups\/([a-f0-9]+)$/, true, async (req, res, [setupId]) => {
+      const setup = store.deleteLessonSetup(setupId);
+      if (setup) audit('setup.delete', { title: setup.title });
+      return send(res, 200, { ok: true });
+    }],
     ['GET', /^\/api\/audit$/, true, async (req, res) => {
       const entries = readAudit().slice(-500).reverse();
       return send(res, 200, { retentionDays: auditRetentionDays, entries });
@@ -359,6 +372,12 @@ export function createApp({
       const entry = store.createSetupCode();
       audit('tablet.setupCode');
       return send(res, 200, { code: entry.code, expiresAt: entry.expiresAt });
+    }],
+    ['PUT', /^\/api\/tablets\/([a-f0-9]+)\/note$/, true, async (req, res, [tabletId]) => {
+      const tablet = store.setTabletNote(tabletId, (await readJson(req)).note);
+      if (!tablet) return send(res, 404, { error: 'Tablet not found' });
+      audit('tablet.note', { number: tablet.number, note: tablet.note || '' });
+      return send(res, 200, { note: tablet.note || '' });
     }],
     ['DELETE', /^\/api\/tablets\/([a-f0-9]+)$/, true, async (req, res, [tabletId]) => {
       const tablet = store.getTablet(tabletId);

@@ -43,6 +43,7 @@ const state = {
   clockOffset: 0, // server clock minus this laptop's clock
   live: false, // is the WebSocket open?
   pollTimer: null, // fallback refresh when WebSockets are blocked
+  setups: null, // saved lesson setups, loaded when the start panel shows
 };
 
 // ---- Small helpers ---------------------------------------------------------
@@ -232,6 +233,7 @@ function handleState(msg) {
     state.lessonId = null;
     store('lessonId', null);
     msg.lessonId = null;
+    state.setups = null; // reload, in case someone else saved one
   }
   state.snap = msg;
   if (msg.serverTime) state.clockOffset = msg.serverTime - Date.now();
@@ -281,9 +283,17 @@ function renderStartPanel(snap) {
   if (!list.childElementCount) {
     for (const preset of PRESETS) {
       const box = el('input', { type: 'checkbox', onchange: () => togglePreset(preset, box.checked) });
+      box.dataset.preset = preset.label;
       list.append(el('label', { class: 'preset' }, box, preset.label));
     }
   }
+  // A preset is ticked when all its sites are chosen, e.g. after using a setup.
+  for (const box of list.querySelectorAll('input[data-preset]')) {
+    const preset = PRESETS.find((p) => p.label === box.dataset.preset);
+    box.checked = preset.domains.every((d) => state.startDomains.includes(d));
+  }
+  if (state.setups === null) loadSetups();
+  renderSetups();
   $('startChips').replaceChildren(...state.startDomains.map((d) => chip(d, () => {
     state.startDomains = state.startDomains.filter((x) => x !== d);
     render();
@@ -291,6 +301,63 @@ function renderStartPanel(snap) {
   $('runningList').hidden = !snap.lessons.length;
   $('runningButtons').replaceChildren(...snap.lessons.map((l) =>
     el('button', { type: 'button', onclick: () => watch(l.id) }, `${l.title} · ${l.joinCode} · ${l.pupilCount} pupils`)));
+}
+
+// ---- Saved lesson setups ----------------------------------------------------
+
+async function loadSetups() {
+  state.setups = [];
+  try {
+    state.setups = (await api('GET', '/api/lesson-setups')).setups;
+  } catch { /* shown as no setups */ }
+  renderSetups();
+}
+
+function presetLabelsFor(domains) {
+  const labels = PRESETS.filter((p) => p.domains.every((d) => domains.includes(d))).map((p) => p.label);
+  const covered = new Set(PRESETS.filter((p) => labels.includes(p.label)).flatMap((p) => p.domains));
+  return [...labels, ...domains.filter((d) => !covered.has(d))];
+}
+
+function renderSetups() {
+  const setups = state.setups || [];
+  $('setupsBlock').hidden = !setups.length;
+  $('setupList').replaceChildren(...setups.map((s) => el('span', { class: 'setup' },
+    el('button', {
+      type: 'button', class: 'use', title: presetLabelsFor(s.allowedDomains).join(', '),
+      onclick: () => useSetup(s),
+    }, s.title, el('small', {}, presetLabelsFor(s.allowedDomains).join(' + '))),
+    el('button', { type: 'button', class: 'del', 'aria-label': `Delete saved setup ${s.title}`, onclick: () => deleteSetup(s) }, '×'))));
+}
+
+function useSetup(setup) {
+  $('lessonTitle').value = setup.title;
+  state.startDomains = [...setup.allowedDomains];
+  $('setupError').textContent = '';
+  render();
+}
+
+async function saveSetup() {
+  $('setupError').textContent = '';
+  const title = $('lessonTitle').value.trim();
+  const existing = (state.setups || []).find((s) => s.title.toLowerCase() === title.toLowerCase());
+  if (existing && !confirm(`Replace the saved setup “${existing.title}”?`)) return;
+  try {
+    await api('POST', '/api/lesson-setups', { title, allowedDomains: state.startDomains });
+    await loadSetups();
+  } catch (err) {
+    $('setupError').textContent = err.message;
+  }
+}
+
+async function deleteSetup(setup) {
+  if (!confirm(`Delete the saved setup “${setup.title}”? This is for everyone who uses the hub.`)) return;
+  try {
+    await api('DELETE', `/api/lesson-setups/${setup.id}`);
+    await loadSetups();
+  } catch (err) {
+    $('setupError').textContent = err.message;
+  }
 }
 
 function chip(text, onRemove) {
@@ -302,7 +369,12 @@ function togglePreset(preset, on) {
   if (on) {
     for (const d of preset.domains) if (!state.startDomains.includes(d)) state.startDomains.push(d);
   } else {
-    state.startDomains = state.startDomains.filter((d) => !preset.domains.includes(d));
+    // Keep sites that another ticked preset still needs (e.g. Teams and
+    // Achieve share the Microsoft sign-in page).
+    const stillNeeded = new Set(PRESETS
+      .filter((p) => p !== preset && p.domains.every((d) => state.startDomains.includes(d)))
+      .flatMap((p) => p.domains));
+    state.startDomains = state.startDomains.filter((d) => !preset.domains.includes(d) || stillNeeded.has(d));
   }
   render();
 }
@@ -317,13 +389,13 @@ function renderRunning(snap) {
   for (const p of pupils) counts[p.status] = (counts[p.status] || 0) + 1;
   const attention = pupils.filter((p) => p.needsAttention).length;
   const help = pupils.filter((p) => p.helpRequested).length;
-  $('summary').replaceChildren(
+  $('summary').replaceChildren(...[
     el('span', { class: 'count s-connected' }, `${pupils.length} joined`),
     help ? el('span', { class: 'count s-attention' }, `✋ ${help} need${help === 1 ? 's' : ''} help`) : null,
     attention - help > 0 ? el('span', { class: 'count s-attention' }, `${attention - help} need${attention - help === 1 ? 's' : ''} attention`) : null,
     ...SUMMARY_ORDER.filter((s) => counts[s]).map((s) =>
       el('span', { class: `count s-${s}` }, `${counts[s]} ${STATUS_TEXT[s].toLowerCase()}`)),
-  );
+  ].filter(Boolean));
 
   $('allowedChips').replaceChildren(
     ...lesson.allowedDomains.map((d) => chip(d, () => updateAllowed(lesson.allowedDomains.filter((x) => x !== d)))),
@@ -546,6 +618,8 @@ const TABLET_SORTS = {
   battery: (t) => [t.battery == null ? 1 : 0, t.battery ?? 0],
   // Most problems first.
   problems: (t) => [-t.problems.length],
+  // Tablets with notes first, in alphabetical order.
+  note: (t) => [t.note ? 0 : 1, t.note || ''],
 };
 const tabletSort = (() => {
   const [key, dir] = (recall('tabletSort') || '').split(':');
@@ -598,9 +672,12 @@ function renderTablets() {
     el('td', {}, t.problems.length
       ? el('span', { class: 'problems' }, `⚠ ${t.problems.join(' · ')}`)
       : el('span', { class: 'ok-text' }, '✓ All good')),
+    el('td', { class: 'note-cell' },
+      t.note ? el('span', { class: 'note-text' }, t.note) : el('span', { class: 'note-empty' }, '–'),
+      el('button', { type: 'button', class: 'small', 'aria-label': `${t.note ? 'Edit' : 'Add'} note for Tablet ${t.number}`, onclick: () => editNote(t) }, t.note ? 'Edit' : 'Add')),
     el('td', {}, el('button', { type: 'button', class: 'small danger', onclick: () => removeTablet(t) }, 'Remove'))));
   $('tabletRows').replaceChildren(...(rows.length ? rows
-    : [el('tr', {}, el('td', { colspan: '7', class: 'hint' }, 'No tablets set up yet.'))]));
+    : [el('tr', {}, el('td', { colspan: '8', class: 'hint' }, 'No tablets set up yet.'))]));
 }
 
 // ---- Audit log view ---------------------------------------------------------
@@ -619,6 +696,9 @@ const AUDIT_LABELS = {
   'tablet.setupCode': 'Tablet setup code created',
   'tablet.enrol': 'Tablet set up',
   'tablet.remove': 'Tablet removed',
+  'tablet.note': 'Tablet note changed',
+  'setup.save': 'Lesson setup saved',
+  'setup.delete': 'Lesson setup deleted',
 };
 
 function auditDetails(e) {
@@ -629,6 +709,8 @@ function auditDetails(e) {
   if (e.pupilCount != null) bits.push(`${e.pupilCount} pupil${e.pupilCount === 1 ? '' : 's'}`);
   if (e.minutes) bits.push(`${e.minutes} min`);
   if (e.number) bits.push(`Tablet ${e.number}`);
+  if (e.action === 'tablet.note') bits.push(e.note ? `“${e.note}”` : 'cleared');
+  if (e.replaced) bits.push('(replaced)');
   if (e.reason && e.reason !== 'teacher') bits.push(`(${e.reason})`);
   if (e.allowedDomains) bits.push(e.allowedDomains.join(', '));
   return bits.join(' · ');
@@ -641,6 +723,13 @@ async function loadAudit() {
     el('td', {}, new Date(e.at).toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' })),
     el('td', {}, AUDIT_LABELS[e.action] || e.action),
     el('td', {}, auditDetails(e)))) : [el('tr', {}, el('td', { colspan: '3', class: 'hint' }, 'Nothing recorded yet.'))]));
+}
+
+async function editNote(t) {
+  const note = prompt(`Note for Tablet ${t.number}, e.g. “Away for repair”. Leave it empty to clear it.\nPlease don't write pupils' names.`, t.note || '');
+  if (note === null) return;
+  await api('PUT', `/api/tablets/${t.id}/note`, { note });
+  loadTablets();
 }
 
 async function removeTablet(t) {
@@ -699,6 +788,7 @@ function wire() {
     $('startCustom').value = '';
     render();
   });
+  $('saveSetupBtn').addEventListener('click', saveSetup);
   $('startLessonBtn').addEventListener('click', async () => {
     const { id } = await api('POST', '/api/lessons', { title: $('lessonTitle').value, allowedDomains: state.startDomains });
     $('lessonTitle').value = '';

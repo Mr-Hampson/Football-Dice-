@@ -572,10 +572,12 @@ export class Hub {
       // Tablets set up before last-seen times were saved have no time until
       // they next connect: that's "not known", not "never".
       const seenUnknown = !lastSeen && t.enrolledAt < this.startedAt;
-      if (!this.devices.has(t.id) && !seenUnknown && (!lastSeen || now - lastSeen > 3 * 24 * 60 * 60 * 1000)) problems.push('Not seen for 3+ days');
+      // A note (e.g. "Away for repair") explains why it isn't being seen.
+      if (!t.note && !this.devices.has(t.id) && !seenUnknown && (!lastSeen || now - lastSeen > 3 * 24 * 60 * 60 * 1000)) problems.push('Not seen for 3+ days');
       return {
         id: t.id,
         number: t.number,
+        note: t.note || '',
         connected: this.devices.has(t.id),
         lastSeen,
         seenUnknown,

@@ -393,3 +393,72 @@ test('tablet last-seen times survive a hub restart', async () => {
   assert.deepEqual(rows['2'].problems, []);
   second.server.close();
 });
+
+test('saved lesson setups and tablet notes survive a restart', async (t) => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-setups-'));
+  const first = createApp({ password: 'x', dataDir: dir, log: () => {} });
+  await new Promise((r) => first.server.listen(0, r));
+  const base = `http://localhost:${first.server.address().port}`;
+  const call = async (method, p, body, cookie) => {
+    const res = await fetch(`${base}${p}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: res.status, data: await res.json(), res };
+  };
+
+  // Teachers only.
+  assert.equal((await call('GET', '/api/lesson-setups')).status, 401);
+  const cookie = (await call('POST', '/api/login', { password: 'x' })).res.headers.get('set-cookie').split(';')[0];
+
+  // A setup needs a name and at least one valid site; bad sites are dropped.
+  assert.equal((await call('POST', '/api/lesson-setups', { title: ' ', allowedDomains: ['bbc.co.uk'] }, cookie)).status, 400);
+  assert.equal((await call('POST', '/api/lesson-setups', { title: 'S3 Science', allowedDomains: ['not a site'] }, cookie)).status, 400);
+  const saved = await call('POST', '/api/lesson-setups',
+    { title: 'S3  Science', allowedDomains: ['https://teams.microsoft.com/x', 'hashtag-learning.co.uk', 'nope'] }, cookie);
+  assert.equal(saved.status, 201);
+  assert.equal(saved.data.setup.title, 'S3 Science');
+  assert.deepEqual(saved.data.setup.allowedDomains, ['teams.microsoft.com', 'hashtag-learning.co.uk']);
+  // Same name (any case) replaces it rather than adding a second.
+  await call('POST', '/api/lesson-setups', { title: 's3 science', allowedDomains: ['bbc.co.uk'] }, cookie);
+  await call('POST', '/api/lesson-setups', { title: 'Art', allowedDomains: ['tate.org.uk'] }, cookie);
+  let list = (await call('GET', '/api/lesson-setups', null, cookie)).data.setups;
+  assert.deepEqual(list.map((s) => s.title), ['Art', 's3 science']);
+  assert.equal(list[1].id, saved.data.setup.id);
+
+  // Notes on tablets: trimmed, length-limited, and cleared when empty.
+  const { code } = first.store.createSetupCode();
+  const tab = first.store.enrolTablet(code, '17').tablet;
+  first.store.getTablet(tab.id).enrolledAt = Date.now() - 10 * 24 * 60 * 60 * 1000;
+  first.store.recordSeen(tab.id, Date.now() - 5 * 24 * 60 * 60 * 1000, true);
+  first.hub.lastSeen.set(tab.id, Date.now() - 5 * 24 * 60 * 60 * 1000);
+  assert.deepEqual(first.hub.tabletsOverview().find((x) => x.number === '17').problems, ['Not seen for 3+ days']);
+  assert.equal((await call('PUT', `/api/tablets/${tab.id}/note`, { note: 'x' }, null)).status, 401);
+  assert.equal((await call('PUT', '/api/tablets/0000000000000000/note', { note: 'x' }, cookie)).status, 404);
+  const noted = await call('PUT', `/api/tablets/${tab.id}/note`, { note: `  Away   for repair ${'!'.repeat(200)}` }, cookie);
+  assert.equal(noted.data.note.length, 80);
+  assert.match(noted.data.note, /^Away for repair !/);
+  // A note explains why it isn't seen, so it's no longer flagged.
+  const row = (await call('GET', '/api/tablets', null, cookie)).data.tablets.find((x) => x.number === '17');
+  assert.equal(row.note, noted.data.note);
+  assert.deepEqual(row.problems, []);
+
+  const audit = (await call('GET', '/api/audit', null, cookie)).data.entries.map((e) => e.action);
+  assert.ok(audit.includes('setup.save') && audit.includes('tablet.note'));
+  await new Promise((r) => first.server.close(r));
+
+  // Both survive a restart; deleting a setup removes it.
+  const second = createApp({ password: 'x', dataDir: dir, log: () => {} });
+  t.after(() => second.server.close());
+  assert.equal(second.store.getTablet(tab.id).note, noted.data.note);
+  list = second.store.listLessonSetups();
+  assert.equal(list.length, 2);
+  second.store.deleteLessonSetup(list[0].id);
+  second.store.setTabletNote(tab.id, '   ');
+  assert.equal(second.store.getTablet(tab.id).note, undefined);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'store.json'), 'utf8')).lessonSetups.map((s) => s.title), ['s3 science']);
+});
