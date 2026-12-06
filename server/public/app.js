@@ -103,11 +103,48 @@ function recall(key) {
   try { return localStorage.getItem(`hub.${key}`); } catch { return null; }
 }
 
+// ---- Landing page picture ---------------------------------------------------
+// A pretend class set: screens switch on in trolley order, then one pupil
+// puts a hand up. Shown once per page load; no real data.
+const TROLLEY = [
+  'Teams', 'Teams', 'Achieve', '', 'Teams', 'BBC Bitesize',
+  'Achieve', 'Teams', 'Teams', 'Achieve', 'YouTube', 'Teams',
+  'Teams', '', 'Achieve', 'Teams', 'Teams', 'Achieve',
+  'BBC Bitesize', 'Teams', 'Achieve', 'Teams', '', 'Teams',
+  'Achieve', 'Teams', 'Teams', 'Games', 'Achieve', 'Teams',
+];
+const HAND_UP = 16; // Tablet 17
+let trolleyBuilt = false;
+
+function buildTrolley() {
+  if (trolleyBuilt) return;
+  trolleyBuilt = true;
+  const tiles = TROLLEY.map((app, i) => {
+    const kind = !app ? 'asleep' : (app === 'YouTube' || app === 'Games') ? 'off' : 'on';
+    return el('div', { class: `tab ${kind}` },
+      el('div', { class: 'screen' },
+        el('span', { class: 'num' }, String(i + 1)),
+        el('span', { class: 'app' }, app || ' ')));
+  });
+  $('trolleyGrid').replaceChildren(...tiles);
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const wake = (t) => { if (!t.classList.contains('asleep')) t.classList.add('awake'); };
+  const raise = () => {
+    const t = tiles[HAND_UP];
+    t.classList.add('hand');
+    t.querySelector('.app').textContent = 'Hand up';
+  };
+  if (reduce) { tiles.forEach(wake); raise(); return; }
+  tiles.forEach((t, i) => setTimeout(() => wake(t), 300 + i * 45));
+  setTimeout(raise, 300 + tiles.length * 45 + 900);
+}
+
 // ---- Views -----------------------------------------------------------------
 
 function showOnly(id) {
   for (const v of ['loginView', 'lessonView', 'tabletsView', 'auditView']) $(v).hidden = v !== id;
   document.body.classList.toggle('on-login', id === 'loginView');
+  if (id === 'loginView') buildTrolley();
 }
 
 function showLogin() {

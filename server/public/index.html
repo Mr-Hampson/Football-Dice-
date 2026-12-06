@@ -20,53 +20,46 @@
 
   <!-- Login / landing -->
   <main id="loginView" class="landing" hidden>
-    <section class="landing-brand" aria-labelledby="landingTitle">
-      <div class="brand-mark">
-        <svg viewBox="0 0 32 32" width="36" height="36" aria-hidden="true">
-          <rect x="3" y="5" width="26" height="22" rx="5" fill="none" stroke="currentColor" stroke-width="2.2"/>
-          <rect x="8" y="10" width="6" height="5" rx="1.5" fill="currentColor"/>
-          <rect x="18" y="10" width="6" height="5" rx="1.5" fill="currentColor" opacity="0.55"/>
-          <rect x="8" y="18" width="6" height="5" rx="1.5" fill="currentColor" opacity="0.55"/>
-          <rect x="18" y="18" width="6" height="5" rx="1.5" fill="currentColor"/>
+    <section class="landing-main">
+      <p class="wordmark">
+        <svg viewBox="0 0 28 28" width="28" height="28" aria-hidden="true">
+          <rect x="2" y="3" width="24" height="22" rx="4" fill="currentColor"/>
+          <rect x="6" y="7" width="7" height="6" rx="1.5" fill="#F5F7F6"/>
+          <rect x="15" y="7" width="7" height="6" rx="1.5" fill="#F5F7F6"/>
+          <rect x="6" y="15" width="7" height="6" rx="1.5" fill="#F5F7F6"/>
+          <rect x="15" y="15" width="7" height="6" rx="1.5" fill="#E8A317"/>
         </svg>
-        <span>Classroom Hub</span>
-      </div>
-      <h2 id="landingTitle">Calm, focused lessons on the class tablets.</h2>
-      <p class="landing-lead">See at a glance who is on task, send a link to every tablet in one tap, and help pupils who ask, without recording what anyone does.</p>
-      <ul class="feature-list">
-        <li>
-          <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>
-          <div><strong>Live on-task view</strong><span>Which app or site each tablet is using. Never the screen itself.</span></div>
-        </li>
-        <li>
-          <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M3 11l18-8-8 18-2-8-8-2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
-          <div><strong>Links, messages and pause</strong><span>Open a site on every tablet, send a short message, or freeze screens for attention.</span></div>
-        </li>
-        <li>
-          <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M12 2l8 3v6c0 5-3.4 9.3-8 11-4.6-1.7-8-6-8-11V5l8-3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M8.5 12l2.5 2.5 4.5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          <div><strong>Private by design</strong><span>No pupil names or activity are ever stored. Everything clears when the lesson ends.</span></div>
-        </li>
-      </ul>
-    </section>
+        Classroom Hub
+      </p>
 
-    <section class="landing-signin">
-      <form id="loginForm" class="signin-card">
-        <h2>Teacher sign in</h2>
-        <p class="hint">Use the staff password for the hub.</p>
-        <label for="password">Password</label>
+      <h1 class="landing-title">Every tablet in the room, at a glance.</h1>
+      <p class="landing-lead">See which app each tablet is on, notice a raised hand, and open a link on every screen at once.</p>
+
+      <form id="loginForm" class="signin">
+        <label for="password">Teacher password</label>
         <div class="password-field">
           <input id="password" type="password" autocomplete="current-password" required>
-          <button type="button" id="showPassword" class="quiet small" aria-pressed="false">Show</button>
+          <button type="button" id="showPassword" class="reveal" aria-pressed="false">Show</button>
         </div>
-        <button type="submit" class="primary big full">Sign in</button>
+        <button type="submit" class="signin-btn">Sign in</button>
         <p class="error" id="loginError" role="alert"></p>
       </form>
-      <div class="signin-notes">
-        <p><strong>Pupils:</strong> open Classroom Hub on your tablet and type the join code shown on the board.</p>
-        <p><strong>Setting up a tablet?</strong> <a href="/app">Download the tablet app</a></p>
-      </div>
-      <p class="landing-foot">Classroom Hub stores only the list of school tablets and a log of teacher actions.</p>
+
+      <dl class="landing-help">
+        <dt>Pupils</dt>
+        <dd>Open Classroom Hub on your tablet and type the join code on the board.</dd>
+        <dt>Setting up a tablet</dt>
+        <dd><a href="/app">Download the tablet app</a></dd>
+      </dl>
     </section>
+
+    <figure class="trolley" aria-label="Example of the lesson view: thirty numbered tablets, most on task, one with a hand up, a few with the screen off.">
+      <div class="trolley-grid" id="trolleyGrid" aria-hidden="true"></div>
+      <figcaption>
+        During a lesson you see each tablet's number, the pupil's first name and the app that's open, never the screen itself.
+        When the lesson ends, names and activity are cleared. Nothing about pupils is kept.
+      </figcaption>
+    </figure>
   </main>
 
   <!-- Lesson -->
