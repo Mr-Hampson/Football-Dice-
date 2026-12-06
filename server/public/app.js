@@ -107,6 +107,7 @@ function recall(key) {
 
 function showOnly(id) {
   for (const v of ['loginView', 'lessonView', 'tabletsView', 'auditView']) $(v).hidden = v !== id;
+  document.body.classList.toggle('on-login', id === 'loginView');
 }
 
 function showLogin() {
@@ -620,10 +621,19 @@ function wire() {
     try {
       await api('POST', '/api/login', { password: $('password').value });
       $('password').value = '';
+      $('password').type = 'password';
+      $('showPassword').textContent = 'Show';
       start();
     } catch (err) {
       $('loginError').textContent = err.message;
     }
+  });
+  $('showPassword').addEventListener('click', () => {
+    const shown = $('password').type === 'text';
+    $('password').type = shown ? 'password' : 'text';
+    $('showPassword').textContent = shown ? 'Show' : 'Hide';
+    $('showPassword').setAttribute('aria-pressed', String(!shown));
+    $('password').focus();
   });
   $('logoutBtn').addEventListener('click', async () => {
     await api('POST', '/api/logout');
